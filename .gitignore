@@ -15,9 +15,10 @@ __pycache__/
 .env.*
 !.env.example
 
-# Node / scratch
+# Node / scratch / unrelated projects
 node_modules/
 scratch/
+resq-core/
 
 # Streamlit secrets
 .streamlit/secrets.toml
