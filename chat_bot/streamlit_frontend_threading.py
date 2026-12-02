@@ -1,7 +1,7 @@
 import streamlit as st
 import uuid
-from langchain_core.messages import HumanMessage
-from langgraph_backend import chatbot
+from langchain_core.messages import AIMessageChunk, HumanMessage
+from langgraph_tool_backend import chatbot
 
 # ********************************** Page Setup **********************************
 st.set_page_config(
@@ -42,7 +42,7 @@ st.sidebar.subheader("Past Conversations")
 
 # Radio selector to switch between conversation threads
 thread_ids = list(st.session_state["chat_threads"].keys())
-if thread_ids:
+if thread_ids: 
     def format_thread_label(t_id):
         history = st.session_state["chat_threads"].get(t_id, [])
         if history and len(history) > 0:
@@ -90,7 +90,7 @@ if user_input:
 
     # 2. Stream assistant response from LangGraph
     with st.chat_message("assistant"):
-        config = {
+        config = {  
             "configurable": {
                 "thread_id": st.session_state["thread_id"]
             }
@@ -102,7 +102,7 @@ if user_input:
                     config=config,
                     stream_mode="messages"
                 ):
-                    if message_chunk.content:
+                    if isinstance(message_chunk, AIMessageChunk) and message_chunk.content:
                         yield message_chunk.content
             except Exception as e:
                 yield f"\n\n*Error: {e}*"
