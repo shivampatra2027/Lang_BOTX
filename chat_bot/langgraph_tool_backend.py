@@ -98,8 +98,12 @@ async def load_mcp_tools() -> list:
     if not VERCEL_MCP_URL or MultiServerMCPClient is None:
         return []
 
+    mcp_url = VERCEL_MCP_URL.strip()
+    if mcp_url.rstrip("/") == "https://my-remote-mcp.vercel.app":
+        mcp_url = "https://my-remote-mcp.vercel.app/mcp"
+
     server_config = {
-        "url": VERCEL_MCP_URL,
+        "url": mcp_url,
         # Use "streamable_http" for /mcp endpoints, or "sse" for legacy /sse endpoints
         "transport": "streamable_http",
     }
@@ -108,8 +112,11 @@ async def load_mcp_tools() -> list:
     if VERCEL_MCP_TOKEN:
         server_config["headers"] = {"Authorization": f"Bearer {VERCEL_MCP_TOKEN}"}
 
-    client = MultiServerMCPClient({"vercel_mcp": server_config})
-    return await client.get_tools()
+    try:
+        client = MultiServerMCPClient({"vercel_mcp": server_config})
+        return await client.get_tools()
+    except Exception:
+        return []
 
 
 # -------------------
