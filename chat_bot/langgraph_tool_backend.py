@@ -89,7 +89,7 @@ local_tools = [search_tool, get_stock_price, calculator]
 # -------------------
 # Paste your deployed Vercel MCP endpoint URL here (or set VERCEL_MCP_URL in .env)
 # Note: Depending on your Vercel route, the path is usually /api/mcp, /mcp, or /sse
-VERCEL_MCP_URL = os.getenv("VERCEL_MCP_URL", "https://my-remote-mcp.vercel.app/api/mcp")
+VERCEL_MCP_URL = os.getenv("VERCEL_MCP_URL", "https://my-remote-mcp.vercel.app/mcp")
 VERCEL_MCP_TOKEN = os.getenv("VERCEL_MCP_TOKEN", "")  # Optional bearer token if protected
 
 
