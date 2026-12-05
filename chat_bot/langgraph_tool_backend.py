@@ -2,18 +2,25 @@
 
 from typing import TypedDict, Annotated
 import os
+import sys
+import tempfile
 import requests
 
 from dotenv import load_dotenv, find_dotenv
 from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.tools import DuckDuckGoSearchRun
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
-
+import chromadb
+from langchain_chroma import Chroma
 # Optional: Needed only when connecting to a remote/local MCP server
 # Install with: pip install langchain-mcp-adapters
 try:
@@ -82,7 +89,91 @@ def get_stock_price(symbol: str) -> dict:
     return r.json()
 
 
-local_tools = [search_tool, get_stock_price, calculator]
+# -------------------
+# 2B. RAG (PDF Upload -> Chroma Cloud -> Retriever Tool)
+# -------------------
+_THREAD_RETRIEVERS: dict = {}
+_THREAD_METADATA: dict = {}
+
+
+def _get_embeddings() -> GoogleGenerativeAIEmbeddings:
+    return GoogleGenerativeAIEmbeddings(
+        model="models/gemini-embedding-001",
+        google_api_key=os.getenv("GEMINI_API_KEY"),
+    )
+
+
+def _get_chroma_vector_store() -> Chroma:
+    """Connect to Chroma Cloud using credentials from .env."""
+    chroma_client = chromadb.CloudClient(
+        api_key=os.getenv("CHROMA_API_KEY"),
+        tenant=os.getenv("CHROMA_TENANT"),
+        database=os.getenv("CHROMA_DATABASE"),
+    )
+    return Chroma(
+        client=chroma_client,
+        collection_name="langgraph_rag",
+        embedding_function=_get_embeddings(),
+    )
+
+def ingest_pdf(file_bytes: bytes, filename: str, thread_id: str) -> dict:
+    """Parse, chunk, and store an uploaded PDF into Chroma Cloud for a specific chat thread."""
+    if not file_bytes:
+        raise ValueError("Uploaded PDF is empty.")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+        tmp_file.write(file_bytes)
+        tmp_path = tmp_file.name
+
+    try:
+        docs = PyPDFLoader(tmp_path).load()
+        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+        chunks = splitter.split_documents(docs)
+
+        # Tag each chunk with thread_id and filename so threads stay isolated in Chroma Cloud
+        for chunk in chunks:
+            chunk.metadata["thread_id"] = str(thread_id)
+            chunk.metadata["filename"] = filename
+
+        vector_store = _get_chroma_vector_store()
+        vector_store.add_documents(chunks)
+
+        _THREAD_RETRIEVERS[str(thread_id)] = vector_store.as_retriever(
+            search_type="similarity",
+            search_kwargs={"k": 4, "filter": {"thread_id": str(thread_id)}},
+        )
+        summary = {"filename": filename, "pages": len(docs), "chunks": len(chunks)}
+        _THREAD_METADATA[str(thread_id)] = summary
+        return summary
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def get_thread_pdf_info(thread_id: str) -> dict | None:
+    """Return metadata for the PDF currently indexed in this thread, if any."""
+    return _THREAD_METADATA.get(str(thread_id))
+
+
+@tool
+def rag_tool(query: str, config: RunnableConfig) -> dict:
+    """
+    Search the PDF uploaded in the current chat thread from Chroma Cloud.
+    Use this whenever the user asks about their uploaded document or PDF.
+    """
+    thread_id = config.get("configurable", {}).get("thread_id")
+    retriever = _THREAD_RETRIEVERS.get(str(thread_id))
+    if retriever is None:
+        return {"error": "No PDF has been uploaded for this chat thread yet."}
+
+    docs = retriever.invoke(query)
+    return {
+        "query": query,
+        "filename": _THREAD_METADATA.get(str(thread_id), {}).get("filename"),
+        "context": [doc.page_content for doc in docs],
+    }
+
+local_tools = [search_tool, get_stock_price, calculator, rag_tool]
 
 # -------------------
 # 3. Remote Vercel MCP Configuration
@@ -93,31 +184,40 @@ VERCEL_MCP_URL = os.getenv("VERCEL_MCP_URL", "https://my-remote-mcp.vercel.app/m
 VERCEL_MCP_TOKEN = os.getenv("VERCEL_MCP_TOKEN", "")  # Optional bearer token if protected
 
 
+
 async def load_mcp_tools() -> list:
-    """Connect to the remote Vercel MCP server and fetch its tools."""
-    if not VERCEL_MCP_URL or MultiServerMCPClient is None:
+    """Connect to both remote Vercel MCP and local stdio MCP servers."""
+    if MultiServerMCPClient is None:
         return []
 
-    mcp_url = VERCEL_MCP_URL.strip()
-    if mcp_url.rstrip("/") == "https://my-remote-mcp.vercel.app":
-        mcp_url = "https://my-remote-mcp.vercel.app/mcp"
+    servers = {}
 
-    server_config = {
-        "url": mcp_url,
-        # Use "streamable_http" for /mcp endpoints, or "sse" for legacy /sse endpoints
-        "transport": "streamable_http",
-    }
+    # 1. Remote Vercel MCP server
+    if VERCEL_MCP_URL:
+        vercel_config = {
+            "url": VERCEL_MCP_URL,
+            "transport": "streamable_http",
+        }
+        if VERCEL_MCP_TOKEN:
+            vercel_config["headers"] = {"Authorization": f"Bearer {VERCEL_MCP_TOKEN}"}
+        servers["vercel_mcp"] = vercel_config
 
-    # Include Authorization header only if a token is provided
-    if VERCEL_MCP_TOKEN:
-        server_config["headers"] = {"Authorization": f"Bearer {VERCEL_MCP_TOKEN}"}
+    # 2. Local Python MCP server (stdio) - uncomment and set a real file path to enable
+    # servers["local_mcp"] = {
+    #     "command": sys.executable,  # Uses your active myenv Python
+    #     "args": ["path/to/your_local_mcp_server.py"],
+    #     "transport": "stdio",
+    # }
 
-    try:
-        client = MultiServerMCPClient({"vercel_mcp": server_config})
-        return await client.get_tools()
-    except Exception:
-        return []
+    # (Optional) Local Node/npx MCP server example:
+    # servers["filesystem"] = {
+    #     "command": "npx",
+    #     "args": ["-y", "@modelcontextprotocol/server-filesystem", "F:/ML_Stuffing/Langgraph"],
+    #     "transport": "stdio",
+    # }
 
+    client = MultiServerMCPClient(servers)
+    return await client.get_tools()
 
 # -------------------
 # 4. State & Checkpointer

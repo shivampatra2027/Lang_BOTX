@@ -2,7 +2,11 @@ import asyncio
 import uuid
 import streamlit as st
 from langchain_core.messages import HumanMessage, AIMessageChunk
-from langgraph_tool_backend import build_async_chatbot
+from langgraph_tool_backend import (
+    build_async_chatbot,
+    get_thread_pdf_info,
+    ingest_pdf,
+)
 
 # ********************************** Page Setup **********************************
 st.set_page_config(
@@ -41,6 +45,44 @@ if st.sidebar.button("➕ New Chat", use_container_width=True):
     st.session_state["chat_threads"][new_thread_id] = []
     st.session_state["message_history"] = []
     st.rerun()
+
+st.sidebar.divider()
+st.sidebar.subheader("📄 Document RAG")
+
+# Show currently indexed PDF for this thread (if any)
+active_pdf = get_thread_pdf_info(st.session_state["thread_id"])
+if active_pdf:
+    st.sidebar.success(
+        f"Indexed: `{active_pdf['filename']}` ({active_pdf['chunks']} chunks)"
+    )
+else:
+    st.sidebar.info("No PDF uploaded for this chat yet.")
+
+uploaded_pdf = st.sidebar.file_uploader(
+    "Upload a PDF",
+    type=["pdf"],
+    key=f"pdf_{st.session_state['thread_id']}",
+)
+
+if uploaded_pdf is not None:
+    already_loaded = (
+        active_pdf is not None and active_pdf.get("filename") == uploaded_pdf.name
+    )
+    if not already_loaded:
+        with st.sidebar.status("Indexing PDF for RAG...", expanded=False) as status:
+            try:
+                summary = ingest_pdf(
+                    uploaded_pdf.getvalue(),
+                    uploaded_pdf.name,
+                    st.session_state["thread_id"],
+                )
+                status.update(
+                    label=f"Ready: {summary['filename']} ({summary['chunks']} chunks)",
+                    state="complete",
+                )
+                st.rerun()
+            except Exception as e:
+                status.update(label=f"PDF indexing failed: {e}", state="error")
 
 st.sidebar.divider()
 st.sidebar.subheader("Past Conversations")
