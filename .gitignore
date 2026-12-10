@@ -28,3 +28,11 @@ resq-core/
 .idea/
 .DS_Store
 Thumbs.db
+
+# RetrievalX AI downloaded PDFs & generated artifacts
+c_rag_project/retrievalx-ai/data/**/*.pdf
+c_rag_project/retrievalx-ai/data/*.pdf
+c_rag_project/retrievalx-ai/data/processed/*.json
+c_rag_project/retrievalx-ai/data/processed/*.index
+c_rag_project/retrievalx-ai/data/evaluation/*.csv
+c_rag_project/retrievalx-ai/data/evaluation/*.json
